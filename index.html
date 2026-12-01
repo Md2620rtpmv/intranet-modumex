@@ -89,7 +89,7 @@ window.LOGO_SRC = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAg
 const { useState, useEffect, useMemo, useContext, createContext } = React;
 
 // ============ Configuración ============
-const APP_VERSION = "2026-12-01.3";
+const APP_VERSION = "2026-12-01.4";
 const KEY = "intranet:data";
 const OLD_KEY = "helpdesk:data";
 const SHARED = true;
@@ -118,11 +118,12 @@ const MODULES = [
   { id: "mtto_cronograma", label: "Cronograma de máquinas", group: "Mantenimiento" },
   { id: "mtto_cats", label: "Clasificaciones mtto.", group: "Mantenimiento" },
   { id: "compras", label: "Solicitudes a Compras", group: "Compras" },
+  { id: "compras_ver", label: "Seguimiento de compras", group: "Compras" },
   { id: "departments", label: "Departamentos", group: "Configuración" },
 ];
 const ALL_MODULES = MODULES.map((m) => m.id);
 // Lo que ve cada perfil si el administrador no le asigna módulos a la medida
-const ROLE_MODULES = { admin: ALL_MODULES, it: ["tickets", "proyectos", "inventario", "bitacora"], inventarios: ["inventario"], rh: ["employees", "awards", "posts", "bulletin", "departments"], mtto_jefe: ["mtto_dashboard", "mtto_tickets", "mtto_cronograma", "mtto_cats"], mtto: ["mtto_tickets", "mtto_cronograma"], compras: ["compras"], colaborador: [] };
+const ROLE_MODULES = { admin: ALL_MODULES, it: ["tickets", "proyectos", "inventario", "bitacora", "compras_ver"], inventarios: ["inventario"], rh: ["employees", "awards", "posts", "bulletin", "departments"], mtto_jefe: ["mtto_dashboard", "mtto_tickets", "mtto_cronograma", "mtto_cats", "compras_ver"], mtto: ["mtto_tickets", "mtto_cronograma", "compras_ver"], compras: ["compras"], colaborador: [] };
 const modulesOf = (u) => (!u ? [] : u.role === "admin" ? ALL_MODULES : Array.isArray(u.modules) ? u.modules.filter((m) => ALL_MODULES.includes(m)) : ROLE_MODULES[u.role] || []);
 const firstTab = (u) => modulesOf(u)[0] || "users";
 const LOGO_SRC = (typeof window !== "undefined" && window.LOGO_SRC) || "";
@@ -1419,7 +1420,7 @@ function PurchaseLink({ origin, me, defaultTitle, defaultDetail, compact }) {
   const submit = () => { const folio = ctx.create({ ...form, origin, requestedBy: me.name, requestedById: me.id }); setForm(null); setSent(folio); setTimeout(() => setSent(null), 4000); };
   return (
     <div style={{ display: "grid", gap: 6 }}>
-      {linked.map((r) => <div key={r.id} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, background: "#F7F9FC", padding: "6px 10px", borderRadius: 6 }}><b style={{ color: "#1F3F73" }}>{cpFolio(r.folio)}</b><CpPill status={r.status} /><span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span><span style={{ color: "#6B7684" }}>{r.assignedTo ? `atiende ${r.assignedToName}` : "sin asignar en Compras"}</span></div>)}
+      {linked.map((r) => { const last = r.log[r.log.length - 1]; return <div key={r.id} style={{ fontSize: 13, background: "#F7F9FC", padding: "8px 10px", borderRadius: 6 }}><div style={{ display: "flex", gap: 8, alignItems: "center" }}><b style={{ color: "#1F3F73" }}>{cpFolio(r.folio)}</b><CpPill status={r.status} /><span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.title}</span><span style={{ color: "#6B7684" }}>{r.assignedTo ? `atiende ${r.assignedToName}` : "sin asignar en Compras"}{(r.files || []).length ? ` · ${r.files.length} doc.` : ""}</span></div>{last && <div style={{ fontSize: 12, color: "#374151", marginTop: 3 }}>Último de Compras: {last.text} <span style={{ color: "#9AA5B4" }}>· {fmtDate(last.at)}</span></div>}</div>; })}
       {sent && <div style={{ fontSize: 13, color: "#1F6B3E" }}>Solicitud {sent} enviada a Compras. Les aparece como alerta.</div>}
       {canAsk && !form && <button className={`btn ${compact ? "btn-ghost btn-sm" : "btn-ghost"}`} onClick={() => setForm({ title: defaultTitle || "", detail: defaultDetail || "", urgency: "Normal", notes: "" })} style={{ justifySelf: "start", borderColor: "#9A4B00", color: "#9A4B00" }}>Solicitar a Compras (externo / refacción)</button>}
       {form && (
@@ -1491,13 +1492,16 @@ function CpDetail({ r, data, me, onUpdate, onClose, onError }) {
   );
 }
 
-function Compras({ data, me, onUpdate, onError }) {
-  const all = data.compras.requests; const [st, setSt] = useState("Abiertas"); const [q, setQ] = useState(""); const [open, setOpen] = useState(null);
+const cpScopeOf = (me) => (isCompras(me) ? null : ["mtto_jefe", "mtto"].includes(me.role) ? ["mtto_ticket", "mtto_job"] : me.role === "it" ? ["it_ticket"] : []);
+function Compras({ data, me, onUpdate, onError, seguimiento }) {
+  const scope = seguimiento ? cpScopeOf(me) : null;
+  const all = data.compras.requests.filter((r) => !scope || scope.includes(r.origin.type)); const [st, setSt] = useState("Abiertas"); const [q, setQ] = useState(""); const [open, setOpen] = useState(null);
   const list = all.filter((r) => (st === "Todas" || (st === "Abiertas" ? cpOpen(r) : r.status === st)) && (!q || `${r.title} ${r.detail} ${r.origin.label} ${r.requestedBy}`.toLowerCase().includes(q.toLowerCase()))).sort((a, b) => (CP_URGENCY.indexOf(b.urgency) - CP_URGENCY.indexOf(a.urgency)) || b.folio - a.folio);
   const counts = CP_STATUSES.map((s) => ({ s, n: all.filter((r) => r.status === s).length }));
   const current = open ? all.find((r) => r.folio === open) : null;
   return (
     <div>
+      {seguimiento && <div style={{ background: "#E3F0FF", border: "1px solid #1E63D6", color: "#0D47A1", padding: "10px 14px", borderRadius: 8, marginBottom: 16, fontSize: 14 }}>Aquí ves en qué va cada solicitud que tu área envió a Compras: estado, quién la atiende, cotizaciones y facturas que ya cargaron, y sus notas. Puedes agregar comentarios; los cambios de estado los hace Compras.</div>}
       <div style={{ display: "flex", gap: 10, marginBottom: 20, flexWrap: "wrap" }}>{counts.map(({ s, n }) => <button key={s} className="card" onClick={() => setSt(st === s ? "Abiertas" : s)} style={{ padding: "12px 16px", minWidth: 118, cursor: "pointer", textAlign: "left", borderLeft: `6px solid ${CP_STATUS_STYLE[s].bg}`, outline: st === s ? "2px solid #1F3F73" : "none" }}><div style={{ fontSize: 26, fontWeight: 600, lineHeight: 1 }}>{n}</div><div style={{ fontSize: 13, color: "#6B7684", marginTop: 4 }}>{s}</div></button>)}</div>
       <div className="card">
         <div style={{ display: "flex", gap: 10, padding: 14, borderBottom: "1px solid #DDE3EA", flexWrap: "wrap" }}>
@@ -1505,7 +1509,7 @@ function Compras({ data, me, onUpdate, onError }) {
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por concepto, origen o solicitante" style={{ width: 300 }} />
         </div>
         {list.length === 0 ? <div style={{ padding: 40, textAlign: "center", color: "#6B7684", fontSize: 14 }}>Sin solicitudes con estos filtros. Las solicitudes se generan desde los tickets y el cronograma de mantenimiento con el botón “Solicitar a Compras”.</div> : (
-          <table><thead><tr><th>Folio</th><th>Solicitud</th><th>Origen</th><th>Solicitó</th><th>Urgencia</th><th>Docs</th><th>Responsable</th><th>Estado</th></tr></thead>
+          <table><thead><tr><th>Folio</th><th>Solicitud</th><th>Origen</th><th>Solicitó</th><th>Urgencia</th><th>Docs</th><th>Responsable</th><th>Estado</th><th>Última actualización</th></tr></thead>
             <tbody>{list.map((r) => (
               <tr key={r.folio} className="row" onClick={() => setOpen(r.folio)} style={{ background: r.status === "Nueva" ? "#FFF8E1" : undefined }}>
                 <td style={{ fontWeight: 600, color: "#1F3F73" }}>{cpFolio(r.folio)}</td>
@@ -1514,12 +1518,35 @@ function Compras({ data, me, onUpdate, onError }) {
                 <td style={{ color: CP_URGENCY_STYLE[r.urgency], fontWeight: 600 }}>{r.urgency}</td>
                 <td>{(r.files || []).length || "—"}</td>
                 <td>{r.assignedToName || <span className="pill" style={{ background: "#1E63D6", color: "#fff", fontWeight: 600 }}>Sin asignar</span>}</td><td><CpPill status={r.status} /></td>
+                <td style={{ fontSize: 12, color: "#6B7684", maxWidth: 220 }}>{r.log.length ? <>{fmtDate(r.log[r.log.length - 1].at)}<div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{r.log[r.log.length - 1].text}</div></> : "—"}</td>
               </tr>
             ))}</tbody></table>
         )}
       </div>
       {current && <CpDetail r={current} data={data} me={me} onUpdate={onUpdate} onClose={() => setOpen(null)} onError={onError} />}
     </div>
+  );
+}
+
+// Portada: estado de las solicitudes del área (mantenimiento / IT) para no perder el hilo
+function MyPurchases({ data, me, onOpen }) {
+  const scope = cpScopeOf(me); if (!scope || !scope.length) return null;
+  const list = data.compras.requests.filter((r) => scope.includes(r.origin.type) && cpOpen(r)).sort((a, b) => (CP_URGENCY.indexOf(b.urgency) - CP_URGENCY.indexOf(a.urgency)) || b.folio - a.folio);
+  if (!list.length) return null;
+  return (
+    <section className="card" style={{ padding: 22, marginBottom: 20 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
+        <h2 className="section-title" style={{ marginBottom: 4 }}>Solicitudes a Compras en curso</h2>
+        <button className="btn btn-ghost btn-sm" onClick={onOpen}>Ver seguimiento completo</button>
+      </div>
+      {list.slice(0, 8).map((r) => { const last = r.log[r.log.length - 1]; return (
+        <div key={r.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "9px 0", borderTop: "1px solid #EEF1F5", flexWrap: "wrap" }}>
+          <b style={{ color: "#1F3F73", width: 70 }}>{cpFolio(r.folio)}</b><CpPill status={r.status} />
+          <div style={{ flex: 1, minWidth: 220 }}><div style={{ fontWeight: 600, fontSize: 14 }}>{r.title}</div><div style={{ fontSize: 12, color: "#6B7684" }}>{r.origin.label} · {r.assignedToName ? `atiende ${r.assignedToName}` : "aún sin responsable en Compras"}{(r.files || []).length ? ` · ${r.files.length} documento${r.files.length === 1 ? "" : "s"}` : ""}</div>{last && <div style={{ fontSize: 12, color: "#374151" }}>Último: {last.text} <span style={{ color: "#9AA5B4" }}>· {fmtDate(last.at)}</span></div>}</div>
+          <span style={{ color: CP_URGENCY_STYLE[r.urgency], fontWeight: 600, fontSize: 13 }}>{r.urgency}</span>
+        </div>
+      ); })}
+    </section>
   );
 }
 
@@ -1537,7 +1564,7 @@ function ComprasReminder({ data, me, onOpen }) {
 }
 
 // ============ Portada pública ============
-function Home({ data, pages, month, setMonth, onTicket, onMtto, onUpdateMt, onCronograma, onCompras, me, onPanel, onLogout, onPolicies, onVehicles }) {
+function Home({ data, pages, month, setMonth, onTicket, onMtto, onUpdateMt, onCronograma, onCompras, onComprasVer, me, onPanel, onLogout, onPolicies, onVehicles }) {
   const [openPost, setOpenPost] = useState(null);
   const [present, setPresent] = useState(false);
   const [y, m] = month.split("-").map(Number);
@@ -1602,6 +1629,7 @@ function Home({ data, pages, month, setMonth, onTicket, onMtto, onUpdateMt, onCr
         )}
 
         <ComprasReminder data={data} me={me} onOpen={onCompras} />
+        <MyPurchases data={data} me={me} onOpen={onComprasVer} />
         <MaintReminder data={data} me={me} onOpen={onCronograma} />
         <PoliciesSection data={data} me={me} />
         <MyMtTickets data={data} me={me} onUpdate={onUpdateMt} />
@@ -2451,7 +2479,7 @@ function App() {
         {screen === "politicas" && <PoliciesAll data={data} me={me} onBack={() => setScreen("home")} />}
         {screen === "vehiculos" && <VehiclesScreen data={data} me={me} onChange={(loans) => persist({ ...data, loans })} onBack={() => setScreen("home")} />}
         {screen === "mtto" && <div style={{ padding: 20 }}><MtForm data={data} me={me} onSubmit={createMt} onBack={() => setScreen("home")} /></div>}
-        {screen !== "form" && screen !== "mtto" && screen !== "politicas" && screen !== "vehiculos" && <Home data={data} pages={pdfs[month]} month={month} setMonth={setMonth} onTicket={() => setScreen("form")} onMtto={() => setScreen("mtto")} onUpdateMt={updateMt} onCronograma={() => { setTab("mtto_cronograma"); setScreen("app"); }} onCompras={() => { setTab("compras"); setScreen("app"); }} me={me} onPanel={openPanel} onLogout={logout} onPolicies={() => setScreen("politicas")} onVehicles={() => setScreen("vehiculos")} />}
+        {screen !== "form" && screen !== "mtto" && screen !== "politicas" && screen !== "vehiculos" && <Home data={data} pages={pdfs[month]} month={month} setMonth={setMonth} onTicket={() => setScreen("form")} onMtto={() => setScreen("mtto")} onUpdateMt={updateMt} onCronograma={() => { setTab("mtto_cronograma"); setScreen("app"); }} onCompras={() => { setTab("compras"); setScreen("app"); }} onComprasVer={() => { setTab("compras_ver"); setScreen("app"); }} me={me} onPanel={openPanel} onLogout={logout} onPolicies={() => setScreen("politicas")} onVehicles={() => setScreen("vehiculos")} />}
         {screen === "form" && <div style={{ padding: 20 }}><PublicForm data={data} me={me} onSubmit={createTicket} onBack={() => setScreen("home")} /></div>}
       </div></ComprasCtx.Provider>
     );
@@ -2465,7 +2493,7 @@ function App() {
     tabs: [...MODULES.filter((m) => m.group === g && mine.includes(m.id)).map((m) => [m.id, m.label]), ...(g === "Configuración" ? [["users", isAdmin ? "Usuarios" : "Mi cuenta"]] : [])],
   })).filter((g) => g.tabs.length);
   const tabOk = allowed.includes(tab) ? tab : firstTab(me);
-  const titles = { proyectos: "Proyectos IT", inventario: "Inventario", dashboard: "Dashboard de la mesa de ayuda", tickets: "Tickets", classifications: "Clasificaciones", employees: "Colaboradores", awards: "Empleados del mes", posts: "Avisos y frase del mes", bulletin: "Boletín en PDF", policies: "Políticas por departamento", mtto_dashboard: "Dashboard de mantenimiento", mtto_tickets: "Tickets de mantenimiento", mtto_cronograma: "Cronograma de mantenimiento de máquinas", compras: "Solicitudes a Compras", mtto_cats: "Clasificaciones de mantenimiento", bitacora: "Bitácora de vehículos de planta", departments: "Departamentos", users: isAdmin ? "Usuarios" : "Mi cuenta" };
+  const titles = { proyectos: "Proyectos IT", inventario: "Inventario", dashboard: "Dashboard de la mesa de ayuda", tickets: "Tickets", classifications: "Clasificaciones", employees: "Colaboradores", awards: "Empleados del mes", posts: "Avisos y frase del mes", bulletin: "Boletín en PDF", policies: "Políticas por departamento", mtto_dashboard: "Dashboard de mantenimiento", mtto_tickets: "Tickets de mantenimiento", mtto_cronograma: "Cronograma de mantenimiento de máquinas", compras: "Solicitudes a Compras", compras_ver: "Seguimiento de compras", mtto_cats: "Clasificaciones de mantenimiento", bitacora: "Bitácora de vehículos de planta", departments: "Departamentos", users: isAdmin ? "Usuarios" : "Mi cuenta" };
 
   return (
     <ComprasCtx.Provider value={comprasCtx}><div className="hd" style={{ display: "flex", minHeight: "100vh" }}>
@@ -2503,6 +2531,7 @@ function App() {
         {tabOk === "bitacora" && <Bitacora data={data} me={me} onChange={(loans) => persist({ ...data, loans })} />}
         {tabOk === "policies" && <Policies data={data} me={me} onChange={(policies) => persist({ ...data, policies })} onError={setError} />}
         {tabOk === "compras" && <Compras data={data} me={me} onUpdate={updatePurchase} onError={setError} />}
+        {tabOk === "compras_ver" && <Compras seguimiento data={data} me={me} onUpdate={updatePurchase} onError={setError} />}
         {tabOk === "users" && <Users data={data} me={me} onChange={(users) => persist({ ...data, users, tickets: data.tickets.map((t) => (t.assignedTo && !users.some((u) => u.id === t.assignedTo) ? { ...t, assignedTo: null, status: t.status === "Cerrado" ? t.status : "Nuevo" } : t)) })} />}
       </main>
     </div></ComprasCtx.Provider>
