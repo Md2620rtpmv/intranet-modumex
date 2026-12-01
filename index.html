@@ -89,7 +89,7 @@ window.LOGO_SRC = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAg
 const { useState, useEffect, useMemo } = React;
 
 // ============ Configuración ============
-const APP_VERSION = "2026-11-24.1";
+const APP_VERSION = "2026-12-01.1";
 const KEY = "intranet:data";
 const OLD_KEY = "helpdesk:data";
 const SHARED = true;
@@ -115,12 +115,13 @@ const MODULES = [
   { id: "policies", label: "Políticas", group: "Comunicación interna" },
   { id: "mtto_dashboard", label: "Dashboard", group: "Mantenimiento" },
   { id: "mtto_tickets", label: "Tickets de mantenimiento", group: "Mantenimiento" },
+  { id: "mtto_cronograma", label: "Cronograma de máquinas", group: "Mantenimiento" },
   { id: "mtto_cats", label: "Clasificaciones mtto.", group: "Mantenimiento" },
   { id: "departments", label: "Departamentos", group: "Configuración" },
 ];
 const ALL_MODULES = MODULES.map((m) => m.id);
 // Lo que ve cada perfil si el administrador no le asigna módulos a la medida
-const ROLE_MODULES = { admin: ALL_MODULES, it: ["tickets", "proyectos", "inventario", "bitacora"], inventarios: ["inventario"], rh: ["employees", "awards", "posts", "bulletin", "departments"], mtto_jefe: ["mtto_dashboard", "mtto_tickets", "mtto_cats"], mtto: ["mtto_tickets"], colaborador: [] };
+const ROLE_MODULES = { admin: ALL_MODULES, it: ["tickets", "proyectos", "inventario", "bitacora"], inventarios: ["inventario"], rh: ["employees", "awards", "posts", "bulletin", "departments"], mtto_jefe: ["mtto_dashboard", "mtto_tickets", "mtto_cronograma", "mtto_cats"], mtto: ["mtto_tickets", "mtto_cronograma"], colaborador: [] };
 const modulesOf = (u) => (!u ? [] : u.role === "admin" ? ALL_MODULES : Array.isArray(u.modules) ? u.modules.filter((m) => ALL_MODULES.includes(m)) : ROLE_MODULES[u.role] || []);
 const firstTab = (u) => modulesOf(u)[0] || "users";
 const LOGO_SRC = (typeof window !== "undefined" && window.LOGO_SRC) || "";
@@ -199,7 +200,16 @@ const DEFAULT_DATA = {
   nextFolio: 1,
   policies: [],
   loans: [],
-  mtto: { tickets: [], nextFolio: 1, classifications: ["Eléctrico", "Hidráulico / Plomería", "Maquinaria", "Infraestructura / Obra civil", "Aire acondicionado", "Mobiliario", "Otro"] },
+  mtto: {
+    tickets: [], nextFolio: 1, classifications: ["Eléctrico", "Hidráulico / Plomería", "Maquinaria", "Infraestructura / Obra civil", "Aire acondicionado", "Mobiliario", "Otro"],
+    machines: [
+      { id: "rover-a", name: "ROVER A", bodega: "Leeder", area: "", active: true },
+      { id: "rover-b", name: "ROVER B", bodega: "Leeder", area: "", active: true },
+      { id: "rover-c", name: "ROVER C", bodega: "Leeder", area: "", active: true },
+      { id: "rover-d", name: "ROVER D", bodega: "Leeder", area: "", active: true },
+    ],
+    plans: [], maintLog: [],
+  },
   employees: SEED_EMPLOYEES,
   awards: [
     { id: uid(), month: "2026-08", employeeId: byName("Inocencio Compean") },
@@ -1160,8 +1170,223 @@ function MyMtTickets({ data, me, onUpdate }) {
   );
 }
 
+
+// ============ Cronograma de mantenimiento de máquinas ============
+const MACHINE_BODEGAS = ["Leeder", "Almacén", "Superior", "Herrajes"];
+const PLAN_TYPES = ["Preventivo", "Correctivo"];
+const FREQ_UNITS = [["dias", "días"], ["semanas", "semanas"], ["meses", "meses"]];
+const ymd = (d) => { const x = new Date(d); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
+const addPeriod = (ymdStr, n, unit) => { const [y, m, d] = ymdStr.split("-").map(Number); const x = new Date(y, m - 1, d); if (unit === "meses") x.setMonth(x.getMonth() + n); else x.setDate(x.getDate() + (unit === "semanas" ? n * 7 : n)); return ymd(x); };
+const daysDiff = (a, b) => Math.round((new Date(b + "T12:00:00") - new Date(a + "T12:00:00")) / 864e5);
+const freqLabel = (p) => `cada ${p.every} ${p.every === 1 ? { dias: "día", semanas: "semana", meses: "mes" }[p.unit] : { dias: "días", semanas: "semanas", meses: "meses" }[p.unit]}`;
+// Próxima fecha de cada plan: a partir de la última realización, o de la fecha de inicio si nunca se ha hecho
+const planNext = (p) => (p.lastDone ? addPeriod(p.lastDone, p.every, p.unit) : p.startDate || todayLocal());
+const planState = (p, today) => { const n = planNext(p); const d = daysDiff(today, n); return d < 0 ? "vencido" : d === 0 ? "hoy" : d <= 7 ? "proximo" : "programado"; };
+const PLAN_STATE_STYLE = { vencido: { bg: "#D32F2F", fg: "#fff", l: "Vencido" }, hoy: { bg: "#FFC107", fg: "#2B2000", l: "Hoy" }, proximo: { bg: "#1E63D6", fg: "#fff", l: "Próximo" }, programado: { bg: "#F1F3F6", fg: "#1B2430", l: "Programado" } };
+
+function MachineForm({ data, form, setForm, onSave, onCancel }) {
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  return (
+    <div className="card" style={{ padding: 18, display: "grid", gap: 10, borderColor: "#1F3F73" }}>
+      <h3 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>{form.id ? "Editar máquina" : "Nueva máquina"}</h3>
+      <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 1fr", gap: 10 }}>
+        <Field label="Nombre"><input value={form.name} onChange={set("name")} placeholder="Ej. ROVER E" /></Field>
+        <Field label="Bodega"><select value={form.bodega} onChange={set("bodega")}>{MACHINE_BODEGAS.map((b) => <option key={b}>{b}</option>)}</select></Field>
+        <Field label="Área / línea (opcional)"><input value={form.area} onChange={set("area")} placeholder="Ej. Línea 2" /></Field>
+      </div>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 14, margin: 0, color: "#1B2430" }}><input type="checkbox" checked={form.active} onChange={(e) => setForm({ ...form, active: e.target.checked })} style={{ width: "auto" }} /> Máquina activa (aparece en el calendario)</label>
+      <div style={{ display: "flex", gap: 8 }}><button className="btn btn-primary" disabled={!form.name.trim()} onClick={onSave}>Guardar</button><button className="btn btn-ghost" onClick={onCancel}>Cancelar</button></div>
+    </div>
+  );
+}
+
+function PlanForm({ form, setForm, onSave, onCancel }) {
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  const ok = form.task.trim() && +form.every >= 1 && form.startDate;
+  return (
+    <div className="card" style={{ padding: 16, display: "grid", gap: 10, background: "#F7F9FC" }}>
+      <div style={{ fontSize: 14, fontWeight: 600 }}>{form.id ? "Editar rutina" : "Nueva rutina de mantenimiento"}</div>
+      <div className="grid2">
+        <Field label="Tipo">
+          <div style={{ display: "flex", gap: 6 }}>{PLAN_TYPES.map((t) => <button key={t} type="button" className="btn btn-sm" onClick={() => setForm({ ...form, type: t })} style={{ flex: 1, background: form.type === t ? "#1F3F73" : "#fff", color: form.type === t ? "#fff" : "#1B2430", borderColor: form.type === t ? "#1F3F73" : "#C9D1DB" }}>{t}</button>)}</div>
+        </Field>
+        <Field label="Qué se hace"><input value={form.task} onChange={set("task")} placeholder="Ej. Lubricación y revisión de bandas" /></Field>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 10 }}>
+        <Field label="Cada"><input type="number" min="1" value={form.every} onChange={set("every")} /></Field>
+        <Field label="Unidad"><select value={form.unit} onChange={set("unit")}>{FREQ_UNITS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+        <Field label={form.lastDone ? "Primera fecha (ya realizada)" : "Primera fecha programada"}><input type="date" value={form.startDate} onChange={set("startDate")} /></Field>
+        <Field label="Último mantenimiento (opcional)"><input type="date" value={form.lastDone} onChange={set("lastDone")} /></Field>
+      </div>
+      <Field label="Notas / checklist (opcional)"><textarea rows={2} value={form.notes} onChange={set("notes")} placeholder="Pasos, refacciones, herramientas…" /></Field>
+      <div style={{ fontSize: 12, color: "#6B7684" }}>Próxima fecha calculada: <b>{ok ? fmtDay(planNext({ ...form, every: +form.every })) : "—"}</b>. Al registrar cada mantenimiento, la siguiente fecha se recorre sola.</div>
+      <div style={{ display: "flex", gap: 8 }}><button className="btn btn-primary" disabled={!ok} onClick={onSave}>Guardar rutina</button><button className="btn btn-ghost" onClick={onCancel}>Cancelar</button></div>
+    </div>
+  );
+}
+
+function DoneForm({ plan, machine, me, onSave, onClose }) {
+  const [f, setF] = useState({ date: todayLocal(), notes: "", photo: "" });
+  const onPhoto = async (e) => { const file = e.target.files?.[0]; if (!file) return; try { setF({ ...f, photo: await readPhoto(file, 900) }); } catch { /* ignorar */ } };
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(20,30,45,.45)", zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }} onClick={onClose}>
+      <div className="card hd" style={{ width: "min(520px, 100%)", minHeight: "auto", padding: 20, display: "grid", gap: 10 }} onClick={(e) => e.stopPropagation()}>
+        <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Registrar mantenimiento realizado</h3>
+        <div style={{ fontSize: 13, color: "#6B7684" }}>{machine.name} · {plan.type} · {plan.task} · por {me.name}</div>
+        <Field label="Fecha en que se realizó"><input type="date" value={f.date} max={todayLocal()} onChange={(e) => setF({ ...f, date: e.target.value })} /></Field>
+        <Field label="Qué se hizo / observaciones"><textarea rows={3} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} placeholder="Refacciones usadas, hallazgos, pendientes" /></Field>
+        <Field label="Foto (opcional)"><div style={{ display: "flex", gap: 10, alignItems: "center" }}><input type="file" accept="image/*" capture="environment" onChange={onPhoto} />{f.photo && <img src={f.photo} alt="" style={{ width: 44, height: 44, objectFit: "cover", borderRadius: 4 }} />}</div></Field>
+        <div style={{ fontSize: 12, color: "#6B7684" }}>Siguiente mantenimiento quedará programado para el <b>{fmtDay(addPeriod(f.date || todayLocal(), plan.every, plan.unit))}</b>.</div>
+        <div style={{ display: "flex", gap: 8 }}><button className="btn btn-primary" disabled={!f.date} onClick={() => onSave(f)}>Guardar</button><button className="btn btn-ghost" onClick={onClose}>Cancelar</button></div>
+      </div>
+    </div>
+  );
+}
+
+function Cronograma({ data, me, onChange }) {
+  const M = data.mtto; const today = todayLocal();
+  const canEdit = me.role === "admin" || me.role === "mtto_jefe";
+  const [view, setView] = useState("pendientes"); // pendientes | calendario | maquinas | historial
+  const [cal, setCal] = useState(monthKeyOf());
+  const [mForm, setMForm] = useState(null); const [pForm, setPForm] = useState(null); const [done, setDone] = useState(null); const [selMachine, setSelMachine] = useState("Todas");
+  const machines = M.machines.filter((m) => m.active).sort((a, b) => a.name.localeCompare(b.name));
+  const machById = (id) => M.machines.find((m) => m.id === id);
+  const plans = M.plans.filter((p) => machById(p.machineId)?.active && (selMachine === "Todas" || p.machineId === selMachine));
+  const items = plans.map((p) => ({ p, m: machById(p.machineId), next: planNext(p), state: planState(p, today) })).sort((a, b) => a.next.localeCompare(b.next));
+  const vencidos = items.filter((x) => x.state === "vencido"), hoy = items.filter((x) => x.state === "hoy"), proximos = items.filter((x) => x.state === "proximo");
+  const saveM = () => { const next = mForm.id ? M.machines.map((m) => (m.id === mForm.id ? { ...m, ...mForm, name: mForm.name.trim() } : m)) : [...M.machines, { ...mForm, id: uid(), name: mForm.name.trim() }]; onChange({ ...M, machines: next }); setMForm(null); };
+  const removeM = (m) => { if (!confirm(`¿Eliminar ${m.name} y sus rutinas? El historial se conserva.`)) return; onChange({ ...M, machines: M.machines.filter((x) => x.id !== m.id), plans: M.plans.filter((p) => p.machineId !== m.id) }); };
+  const saveP = () => { const rec = { ...pForm, task: pForm.task.trim(), every: +pForm.every }; const next = pForm.id ? M.plans.map((p) => (p.id === pForm.id ? rec : p)) : [...M.plans, { ...rec, id: uid() }]; onChange({ ...M, plans: next }); setPForm(null); };
+  const removeP = (p) => { if (confirm("¿Eliminar esta rutina?")) onChange({ ...M, plans: M.plans.filter((x) => x.id !== p.id) }); };
+  const markDone = (f) => { const { p, m } = done; onChange({ ...M, plans: M.plans.map((x) => (x.id === p.id ? { ...x, lastDone: f.date } : x)), maintLog: [...M.maintLog, { id: uid(), planId: p.id, machineId: m.id, machine: m.name, type: p.type, task: p.task, doneAt: f.date, by: me.name, notes: f.notes.trim(), photo: f.photo, scheduled: planNext(p), createdAt: new Date().toISOString() }] }); setDone(null); };
+
+  const Row = ({ x, showMachine = true }) => { const st = PLAN_STATE_STYLE[x.state]; const d = daysDiff(today, x.next); return (
+    <div style={{ display: "flex", gap: 10, alignItems: "center", padding: "9px 0", borderTop: "1px solid #EEF1F5", flexWrap: "wrap" }}>
+      <span className="pill" style={{ background: st.bg, color: st.fg, fontWeight: 600, minWidth: 74, textAlign: "center" }}>{st.l}</span>
+      <div style={{ flex: 1, minWidth: 200 }}>
+        <div style={{ fontWeight: 600, fontSize: 14 }}>{showMachine ? `${x.m.name} · ` : ""}{x.p.task} <span className="pill" style={{ background: x.p.type === "Preventivo" ? "#E3ECF7" : "#FFF1E0", color: x.p.type === "Preventivo" ? "#1F3F73" : "#9A4B00", marginLeft: 4 }}>{x.p.type}</span></div>
+        <div style={{ fontSize: 12, color: "#6B7684" }}>{x.m.bodega}{x.m.area ? ` · ${x.m.area}` : ""} · {freqLabel(x.p)} · programado {fmtDay(x.next)}{d < 0 ? ` (${-d} día${d === -1 ? "" : "s"} de retraso)` : d > 0 ? ` (en ${d} día${d === 1 ? "" : "s"})` : ""}{x.p.lastDone ? ` · último ${fmtDay(x.p.lastDone)}` : " · nunca realizado"}</div>
+        {x.p.notes && <div style={{ fontSize: 12, color: "#374151", whiteSpace: "pre-wrap" }}>{x.p.notes}</div>}
+      </div>
+      <button className="btn btn-primary btn-sm" onClick={() => setDone({ p: x.p, m: x.m })}>Registrar realizado</button>
+      {canEdit && <button className="btn btn-ghost btn-sm" onClick={() => { setView("maquinas"); setPForm({ ...x.p, lastDone: x.p.lastDone || "", notes: x.p.notes || "" }); }}>Editar</button>}
+    </div>
+  ); };
+
+  // Calendario mensual
+  const [cy, cm] = cal.split("-").map(Number); const first = new Date(cy, cm - 1, 1); const daysIn = new Date(cy, cm, 0).getDate(); const offset = (first.getDay() + 6) % 7;
+  const byDay = {}; items.forEach((x) => { if (x.next.slice(0, 7) === cal) (byDay[x.next] = byDay[x.next] || []).push(x); else if (x.state === "vencido" && cal === monthKeyOf()) (byDay[today] = byDay[today] || []).push(x); });
+  M.maintLog.filter((l) => l.doneAt.slice(0, 7) === cal).forEach((l) => { (byDay[l.doneAt] = byDay[l.doneAt] || []).push({ done: l }); });
+  const shiftCal = (n) => { const d = new Date(cy, cm - 1 + n, 1); setCal(monthKeyOf(d)); };
+
+  return (
+    <div style={{ display: "grid", gap: 16 }}>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        {[["Vencidos", vencidos.length, "#D32F2F"], ["Para hoy", hoy.length, "#B8860B"], ["Próximos 7 días", proximos.length, "#1E63D6"], ["Máquinas activas", machines.length, "#1B2430"], ["Rutinas", plans.length, "#1B2430"]].map(([l, v, c]) => <div key={l} className="card" style={{ padding: "12px 16px", minWidth: 130, borderLeft: `6px solid ${c}` }}><div style={{ fontSize: 26, fontWeight: 700, lineHeight: 1, color: c }}>{v}</div><div style={{ fontSize: 13, color: "#6B7684", marginTop: 4 }}>{l}</div></div>)}
+      </div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+        {[["pendientes", "Pendientes"], ["calendario", "Calendario"], ["maquinas", "Máquinas y rutinas"], ["historial", "Historial"]].map(([k, l]) => <button key={k} className={`btn btn-sm ${view === k ? "btn-primary" : "btn-ghost"}`} onClick={() => setView(k)}>{l}</button>)}
+        <select value={selMachine} onChange={(e) => setSelMachine(e.target.value)} style={{ width: "auto", marginLeft: "auto" }}><option value="Todas">Todas las máquinas</option>{machines.map((m) => <option key={m.id} value={m.id}>{m.name} · {m.bodega}</option>)}</select>
+      </div>
+
+      {view === "pendientes" && (
+        <div style={{ display: "grid", gap: 16 }}>
+          {plans.length === 0 && <div className="card" style={{ padding: 24, color: "#6B7684", fontSize: 14 }}>Aún no hay rutinas programadas. Ve a <b>Máquinas y rutinas</b> y agrega a cada máquina qué mantenimiento se le da y cada cuánto.</div>}
+          {[["Vencidos", vencidos, "#D32F2F"], ["Para hoy", hoy, "#B8860B"], ["Próximos 7 días", proximos, "#1E63D6"]].map(([l, arr, c]) => <section key={l} className="card" style={{ padding: 18, borderColor: arr.length && l === "Vencidos" ? "#E5B4B0" : undefined }}><h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 600, color: c }}>{l} <span style={{ color: "#6B7684", fontWeight: 400 }}>({arr.length})</span></h3>{arr.length === 0 ? <div style={{ fontSize: 13, color: "#6B7684" }}>Nada pendiente.</div> : arr.map((x) => <Row key={x.p.id} x={x} />)}</section>)}
+          {items.filter((x) => x.state === "programado").length > 0 && <section className="card" style={{ padding: 18 }}><h3 style={{ margin: "0 0 4px", fontSize: 16, fontWeight: 600 }}>Más adelante</h3>{items.filter((x) => x.state === "programado").slice(0, 20).map((x) => <Row key={x.p.id} x={x} />)}</section>}
+        </div>
+      )}
+
+      {view === "calendario" && (
+        <div className="card" style={{ padding: 18 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <button className="btn btn-ghost btn-sm" onClick={() => shiftCal(-1)}>‹ Anterior</button>
+            <div style={{ fontSize: 18, fontWeight: 600 }}>{monthLabel(cal)}</div>
+            <div style={{ display: "flex", gap: 6 }}>{cal !== monthKeyOf() && <button className="btn btn-ghost btn-sm" onClick={() => setCal(monthKeyOf())}>Hoy</button>}<button className="btn btn-ghost btn-sm" onClick={() => shiftCal(1)}>Siguiente ›</button></div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 4 }}>
+            {["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map((d) => <div key={d} style={{ fontSize: 12, fontWeight: 600, color: "#6B7684", textAlign: "center", padding: 4 }}>{d}</div>)}
+            {Array.from({ length: offset }).map((_, i) => <div key={"e" + i} />)}
+            {Array.from({ length: daysIn }).map((_, i) => { const d = `${cal}-${pad(i + 1)}`; const list = byDay[d] || []; const isToday = d === today; return (
+              <div key={d} style={{ minHeight: 86, border: `1px solid ${isToday ? "#1F3F73" : "#EEF1F5"}`, borderRadius: 6, padding: 4, background: isToday ? "#F7F9FC" : "#fff" }}>
+                <div style={{ fontSize: 12, fontWeight: isToday ? 700 : 500, color: isToday ? "#1F3F73" : "#1B2430", marginBottom: 2 }}>{i + 1}</div>
+                {list.slice(0, 4).map((x, k) => x.done
+                  ? <div key={k} title={`${x.done.machine} · ${x.done.task} · ${x.done.by}`} style={{ fontSize: 10, background: "#2E7D32", color: "#fff", borderRadius: 3, padding: "1px 4px", marginBottom: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>✓ {x.done.machine}</div>
+                  : <div key={k} title={`${x.m.name} · ${x.p.task}`} onClick={() => setDone({ p: x.p, m: x.m })} style={{ fontSize: 10, background: PLAN_STATE_STYLE[x.state].bg, color: PLAN_STATE_STYLE[x.state].fg, borderRadius: 3, padding: "1px 4px", marginBottom: 2, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", cursor: "pointer" }}>{x.m.name} · {x.p.task}</div>)}
+                {list.length > 4 && <div style={{ fontSize: 10, color: "#6B7684" }}>+{list.length - 4} más</div>}
+              </div>
+            ); })}
+          </div>
+          <div style={{ display: "flex", gap: 12, marginTop: 10, fontSize: 12, color: "#6B7684", flexWrap: "wrap" }}>{Object.entries(PLAN_STATE_STYLE).map(([k, v]) => <span key={k}><span style={{ display: "inline-block", width: 10, height: 10, background: v.bg, borderRadius: 2, marginRight: 4, border: "1px solid #ccc" }} />{v.l}</span>)}<span><span style={{ display: "inline-block", width: 10, height: 10, background: "#2E7D32", borderRadius: 2, marginRight: 4 }} />Realizado</span><span style={{ marginLeft: "auto" }}>Los vencidos se muestran en el día de hoy. Haz clic en una tarea para registrarla.</span></div>
+        </div>
+      )}
+
+      {view === "maquinas" && (
+        <div style={{ display: "grid", gap: 14 }}>
+          {canEdit && !mForm && <div><button className="btn btn-primary" onClick={() => setMForm({ name: "", bodega: MACHINE_BODEGAS[0], area: "", active: true })}>Agregar máquina</button></div>}
+          {mForm && <MachineForm data={data} form={mForm} setForm={setMForm} onSave={saveM} onCancel={() => setMForm(null)} />}
+          {M.machines.length === 0 && <div className="card" style={{ padding: 24, color: "#6B7684" }}>Sin máquinas registradas.</div>}
+          {[...M.machines].sort((a, b) => a.bodega.localeCompare(b.bodega) || a.name.localeCompare(b.name)).filter((m) => selMachine === "Todas" || m.id === selMachine).map((m) => { const mp = M.plans.filter((p) => p.machineId === m.id); return (
+            <section key={m.id} className="card" style={{ padding: 18, opacity: m.active ? 1 : .6 }}>
+              <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 6 }}>
+                <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700 }}>{m.name}</h3>
+                <span className="pill" style={{ background: "#F1F3F6" }}>{m.bodega}{m.area ? ` · ${m.area}` : ""}</span>
+                {!m.active && <span className="pill" style={{ background: "#FDECEA", color: "#B3261E" }}>Inactiva</span>}
+                <span style={{ fontSize: 13, color: "#6B7684" }}>{mp.length} rutina{mp.length === 1 ? "" : "s"}</span>
+                {canEdit && <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}><button className="btn btn-ghost btn-sm" onClick={() => setPForm({ machineId: m.id, type: "Preventivo", task: "", every: 1, unit: "meses", startDate: today, lastDone: "", notes: "" })}>Agregar rutina</button><button className="btn btn-ghost btn-sm" onClick={() => setMForm({ ...m })}>Editar</button><button className="btn btn-danger btn-sm" onClick={() => removeM(m)}>Eliminar</button></div>}
+              </div>
+              {pForm && pForm.machineId === m.id && <div style={{ marginBottom: 10 }}><PlanForm form={pForm} setForm={setPForm} onSave={saveP} onCancel={() => setPForm(null)} /></div>}
+              {mp.length === 0 ? <div style={{ fontSize: 13, color: "#6B7684" }}>Sin rutinas. {canEdit ? "Agrega el preventivo y el correctivo con su frecuencia." : ""}</div>
+                : mp.map((p) => { const x = { p, m, next: planNext(p), state: planState(p, today) }; return (
+                  <div key={p.id} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <div style={{ flex: 1 }}><Row x={x} showMachine={false} /></div>
+                    {canEdit && <button className="btn btn-danger btn-sm" onClick={() => removeP(p)}>Quitar</button>}
+                  </div>
+                ); })}
+            </section>
+          ); })}
+        </div>
+      )}
+
+      {view === "historial" && (
+        <div className="card" style={{ padding: 18 }}>
+          <h3 style={{ margin: "0 0 6px", fontSize: 16, fontWeight: 600 }}>Mantenimientos realizados</h3>
+          {M.maintLog.length === 0 ? <div style={{ fontSize: 13, color: "#6B7684" }}>Todavía no se ha registrado ningún mantenimiento.</div>
+            : [...M.maintLog].filter((l) => selMachine === "Todas" || l.machineId === selMachine).sort((a, b) => b.doneAt.localeCompare(a.doneAt) || b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map((l) => { const late = daysDiff(l.scheduled, l.doneAt); return (
+              <div key={l.id} style={{ padding: "9px 0", borderTop: "1px solid #EEF1F5", display: "flex", gap: 10, alignItems: "flex-start" }}>
+                <span className="pill" style={{ background: "#2E7D32", color: "#fff", fontWeight: 600 }}>{fmtDay(l.doneAt)}</span>
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>{l.machine} · {l.task} <span className="pill" style={{ background: l.type === "Preventivo" ? "#E3ECF7" : "#FFF1E0", color: l.type === "Preventivo" ? "#1F3F73" : "#9A4B00", marginLeft: 4 }}>{l.type}</span></div>
+                  <div style={{ fontSize: 12, color: "#6B7684" }}>por {l.by} · programado {fmtDay(l.scheduled)}{late > 0 ? <span style={{ color: "#B3261E" }}> · {late} día{late === 1 ? "" : "s"} tarde</span> : " · a tiempo"}</div>
+                  {l.notes && <div style={{ fontSize: 13, whiteSpace: "pre-wrap" }}>{l.notes}</div>}
+                  {l.photo && <img src={l.photo} alt="" style={{ marginTop: 6, maxHeight: 160, borderRadius: 6, border: "1px solid #DDE3EA" }} />}
+                </div>
+              </div>
+            ); })}
+        </div>
+      )}
+      {done && <DoneForm plan={done.p} machine={done.m} me={me} onSave={markDone} onClose={() => setDone(null)} />}
+    </div>
+  );
+}
+
+// Recordatorio en la portada para el equipo de mantenimiento
+function MaintReminder({ data, me, onOpen }) {
+  if (!["admin", "mtto_jefe", "mtto"].includes(me.role)) return null;
+  const today = todayLocal(); const M = data.mtto;
+  const items = (M.plans || []).filter((p) => (M.machines || []).find((m) => m.id === p.machineId)?.active).map((p) => planState(p, today));
+  const v = items.filter((s) => s === "vencido").length, h = items.filter((s) => s === "hoy").length, px = items.filter((s) => s === "proximo").length;
+  if (!v && !h && !px) return null;
+  return (
+    <div className="card" style={{ padding: "14px 18px", marginBottom: 20, borderLeft: `6px solid ${v ? "#D32F2F" : h ? "#FFC107" : "#1E63D6"}`, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+      <div style={{ flex: 1 }}><b>Mantenimiento de máquinas:</b> {v > 0 && <span style={{ color: "#D32F2F", fontWeight: 600 }}>{v} vencido{v === 1 ? "" : "s"}</span>}{v > 0 && (h > 0 || px > 0) ? " · " : ""}{h > 0 && <span style={{ color: "#B8860B", fontWeight: 600 }}>{h} para hoy</span>}{h > 0 && px > 0 ? " · " : ""}{px > 0 && <span style={{ color: "#1E63D6", fontWeight: 600 }}>{px} en los próximos 7 días</span>}</div>
+      <button className="btn btn-primary btn-sm" onClick={onOpen}>Ver cronograma</button>
+    </div>
+  );
+}
+
 // ============ Portada pública ============
-function Home({ data, pages, month, setMonth, onTicket, onMtto, onUpdateMt, me, onPanel, onLogout, onPolicies, onVehicles }) {
+function Home({ data, pages, month, setMonth, onTicket, onMtto, onUpdateMt, onCronograma, me, onPanel, onLogout, onPolicies, onVehicles }) {
   const [openPost, setOpenPost] = useState(null);
   const [present, setPresent] = useState(false);
   const [y, m] = month.split("-").map(Number);
@@ -1224,6 +1449,7 @@ function Home({ data, pages, month, setMonth, onTicket, onMtto, onUpdateMt, me, 
           </div>
         )}
 
+        <MaintReminder data={data} me={me} onOpen={onCronograma} />
         <PoliciesSection data={data} me={me} />
         <MyMtTickets data={data} me={me} onUpdate={onUpdateMt} />
 
@@ -1940,6 +2166,9 @@ function App() {
         if (!Array.isArray(d.policies)) d.policies = [];
         if (!Array.isArray(d.loans)) d.loans = [];
         if (!d.mtto || !Array.isArray(d.mtto.tickets)) d.mtto = { ...DEFAULT_DATA.mtto, ...(d.mtto || {}) };
+        if (!Array.isArray(d.mtto.machines)) d.mtto.machines = DEFAULT_DATA.mtto.machines;
+        if (!Array.isArray(d.mtto.plans)) d.mtto.plans = [];
+        if (!Array.isArray(d.mtto.maintLog)) d.mtto.maintLog = [];
         const faltan = DEFAULT_DATA.departments.filter((x) => !d.departments.some((y) => y.toLowerCase() === x.toLowerCase()));
         if (faltan.length) d.departments = [...d.departments, ...faltan].sort((a, b) => a.localeCompare(b));
         setData(d);
@@ -2041,7 +2270,7 @@ function App() {
         {screen === "politicas" && <PoliciesAll data={data} me={me} onBack={() => setScreen("home")} />}
         {screen === "vehiculos" && <VehiclesScreen data={data} me={me} onChange={(loans) => persist({ ...data, loans })} onBack={() => setScreen("home")} />}
         {screen === "mtto" && <div style={{ padding: 20 }}><MtForm data={data} me={me} onSubmit={createMt} onBack={() => setScreen("home")} /></div>}
-        {screen !== "form" && screen !== "mtto" && screen !== "politicas" && screen !== "vehiculos" && <Home data={data} pages={pdfs[month]} month={month} setMonth={setMonth} onTicket={() => setScreen("form")} onMtto={() => setScreen("mtto")} onUpdateMt={updateMt} me={me} onPanel={openPanel} onLogout={logout} onPolicies={() => setScreen("politicas")} onVehicles={() => setScreen("vehiculos")} />}
+        {screen !== "form" && screen !== "mtto" && screen !== "politicas" && screen !== "vehiculos" && <Home data={data} pages={pdfs[month]} month={month} setMonth={setMonth} onTicket={() => setScreen("form")} onMtto={() => setScreen("mtto")} onUpdateMt={updateMt} onCronograma={() => { setTab("mtto_cronograma"); setScreen("app"); }} me={me} onPanel={openPanel} onLogout={logout} onPolicies={() => setScreen("politicas")} onVehicles={() => setScreen("vehiculos")} />}
         {screen === "form" && <div style={{ padding: 20 }}><PublicForm data={data} me={me} onSubmit={createTicket} onBack={() => setScreen("home")} /></div>}
       </div>
     );
@@ -2055,7 +2284,7 @@ function App() {
     tabs: [...MODULES.filter((m) => m.group === g && mine.includes(m.id)).map((m) => [m.id, m.label]), ...(g === "Configuración" ? [["users", isAdmin ? "Usuarios" : "Mi cuenta"]] : [])],
   })).filter((g) => g.tabs.length);
   const tabOk = allowed.includes(tab) ? tab : firstTab(me);
-  const titles = { proyectos: "Proyectos IT", inventario: "Inventario", dashboard: "Dashboard de la mesa de ayuda", tickets: "Tickets", classifications: "Clasificaciones", employees: "Colaboradores", awards: "Empleados del mes", posts: "Avisos y frase del mes", bulletin: "Boletín en PDF", policies: "Políticas por departamento", mtto_dashboard: "Dashboard de mantenimiento", mtto_tickets: "Tickets de mantenimiento", mtto_cats: "Clasificaciones de mantenimiento", bitacora: "Bitácora de vehículos de planta", departments: "Departamentos", users: isAdmin ? "Usuarios" : "Mi cuenta" };
+  const titles = { proyectos: "Proyectos IT", inventario: "Inventario", dashboard: "Dashboard de la mesa de ayuda", tickets: "Tickets", classifications: "Clasificaciones", employees: "Colaboradores", awards: "Empleados del mes", posts: "Avisos y frase del mes", bulletin: "Boletín en PDF", policies: "Políticas por departamento", mtto_dashboard: "Dashboard de mantenimiento", mtto_tickets: "Tickets de mantenimiento", mtto_cronograma: "Cronograma de mantenimiento de máquinas", mtto_cats: "Clasificaciones de mantenimiento", bitacora: "Bitácora de vehículos de planta", departments: "Departamentos", users: isAdmin ? "Usuarios" : "Mi cuenta" };
 
   return (
     <div className="hd" style={{ display: "flex", minHeight: "100vh" }}>
@@ -2088,6 +2317,7 @@ function App() {
         {tabOk === "bulletin" && <Bulletin month={month} setMonth={setMonth} pages={pdfs[month]} onSave={savePdf} onRemove={removePdf} onApply={(r) => persist(aplicarExtraccion(data, r, month, me.name))} />}
         {tabOk === "mtto_dashboard" && <MtDashboard data={data} me={me} onUpdate={updateMt} />}
         {tabOk === "mtto_tickets" && <MtTickets data={data} me={me} onUpdate={updateMt} />}
+        {tabOk === "mtto_cronograma" && <Cronograma data={data} me={me} onChange={(mtto) => persist({ ...data, mtto })} />}
         {tabOk === "mtto_cats" && <Catalog title="Clasificaciones de mantenimiento" hint="Tipo de trabajo. Aparecen como opción al levantar el ticket." items={data.mtto.classifications} inUse={(c) => data.mtto.tickets.filter((t) => t.classification === c).length} onChange={(items, o, n) => persist({ ...data, mtto: { ...data.mtto, classifications: items, tickets: o && n ? data.mtto.tickets.map((t) => (t.classification === o ? { ...t, classification: n } : t)) : data.mtto.tickets } })} />}
         {tabOk === "bitacora" && <Bitacora data={data} me={me} onChange={(loans) => persist({ ...data, loans })} />}
         {tabOk === "policies" && <Policies data={data} me={me} onChange={(policies) => persist({ ...data, policies })} onError={setError} />}
